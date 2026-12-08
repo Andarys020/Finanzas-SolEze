@@ -1,0 +1,145 @@
+import os
+from fastapi import FastAPI, Depends, HTTPException, Header
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from sqlalchemy import create_engine, Column, Float, Integer, String, DateTime
+from sqlalchemy.orm import declarative_base, sessionmaker
+import datetime
+import random
+import string
+
+# --- BASE DE DATOS (Render inyecta DATABASE_URL) ---
+DATABASE_URL = os.environ.get("DATABASE_URL")
+# Render a veces da la URL con 'postgres://', la corregimos para SQLAlchemy
+if DATABASE_URL and DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+
+engine = create_engine(DATABASE_URL)
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+Base = declarative_base()
+
+# --- MODELOS ---
+class Usuario(Base):
+    __tablename__ = "usuarios"
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String, unique=True, index=True)
+    password = Column(String)
+    cuenta_id = Column(String, nullable=True) 
+
+class Movimiento(Base):
+    __tablename__ = "movimientos"
+    id = Column(Integer, primary_key=True, index=True)
+    cuenta_id = Column(String, index=True) 
+    usuario_id = Column(Integer)
+    monto = Column(Float)
+    tipo = Column(String) 
+    fecha = Column(DateTime, default=datetime.datetime.utcnow)
+
+# Creamos las tablas en la base de datos de Render
+Base.metadata.create_all(bind=engine)
+
+app = FastAPI()
+app.add_middleware(
+    CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
+)
+
+# --- ESQUEMAS ---
+class UserAuth(BaseModel):
+    username: str
+    password: str
+
+class MovimientoReq(BaseModel):
+    monto: float
+
+# --- AUTENTICACIÓN ---
+def get_current_user(x_user_id: int = Header(None)):
+    if x_user_id is None: raise HTTPException(status_code=401, detail="Falta Header x-user-id")
+    db = SessionLocal()
+    user = db.query(Usuario).filter(Usuario.id == x_user_id).first()
+    db.close()
+    if not user: raise HTTPException(status_code=401, detail="Usuario no existe")
+    return user
+
+# --- ENDPOINTS ---
+@app.post("/api/register")
+def register(user: UserAuth):
+    db = SessionLocal()
+    if db.query(Usuario).filter(Usuario.username == user.username).first():
+        db.close()
+        raise HTTPException(status_code=400, detail="El usuario ya existe")
+    codigo_cuenta = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
+    new_user = Usuario(username=user.username, password=user.password, cuenta_id=codigo_cuenta)
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+    db.close()
+    return {"mensaje": "Usuario creado", "user_id": new_user.id, "cuenta_id": codigo_cuenta}
+
+@app.post("/api/login")
+def login(user: UserAuth):
+    db = SessionLocal()
+    db_user = db.query(Usuario).filter(Usuario.username == user.username, Usuario.password == user.password).first()
+    db.close()
+    if not db_user:
+        raise HTTPException(status_code=401, detail="Credenciales incorrectas")
+    return {"user_id": db_user.id, "cuenta_id": db_user.cuenta_id}
+
+@app.post("/api/unirse")
+def unirse_cuenta(codigo: str, current_user: Usuario = Depends(get_current_user)):
+    db = SessionLocal()
+    user_db = db.query(Usuario).filter(Usuario.id == current_user.id).first()
+    user_db.cuenta_id = codigo.upper()
+    db.commit()
+    db.close()
+    return {"mensaje": "Te has unido a la cuenta", "cuenta_id": codigo}
+
+@app.get("/api/saldo")
+def obtener_saldo(current_user: Usuario = Depends(get_current_user)):
+    db = SessionLocal()
+    user = db.query(Usuario).filter(Usuario.id == current_user.id).first()
+    if not user.cuenta_id:
+        db.close()
+        raise HTTPException(status_code=400, detail="No tienes cuenta asignada")
+    
+    movimientos = db.query(Movimiento).filter(Movimiento.cuenta_id == user.cuenta_id).all()
+    saldo = sum([m.monto if m.tipo == "ingreso" else -m.monto for m in movimientos])
+    db.close()
+    return {"saldo": saldo}
+
+@app.post("/api/movimiento")
+def realizar_movimiento(req: MovimientoReq, tipo: str, current_user: Usuario = Depends(get_current_user)):
+    db = SessionLocal()
+    user = db.query(Usuario).filter(Usuario.id == current_user.id).first()
+    if not user.cuenta_id:
+        db.close()
+        raise HTTPException(status_code=400, detail="No tienes cuenta asignada")
+    
+    nuevo_mov = Movimiento(cuenta_id=user.cuenta_id, usuario_id=user.id, monto=req.monto, tipo=tipo)
+    db.add(nuevo_mov)
+    db.commit()
+    
+    movimientos = db.query(Movimiento).filter(Movimiento.cuenta_id == user.cuenta_id).all()
+    saldo = sum([m.monto if m.tipo == "ingreso" else -m.monto for m in movimientos])
+    db.close()
+    return {"mensaje": f"{tipo.capitalize()} registrado", "nuevo_saldo": saldo}
+
+@app.get("/api/historial")
+def obtener_historial(current_user: Usuario = Depends(get_current_user)):
+    db = SessionLocal()
+    user = db.query(Usuario).filter(Usuario.id == current_user.id).first()
+    if not user.cuenta_id:
+        db.close()
+        return {"historial": []}
+        
+    movimientos = db.query(Movimiento).filter(Movimiento.cuenta_id == user.cuenta_id).order_by(Movimiento.fecha.desc()).all()
+    resultado = []
+    for m in movimientos:
+        u = db.query(Usuario).filter(Usuario.id == m.usuario_id).first()
+        resultado.append({
+            "fecha": m.fecha.strftime("%d/%m/%Y %H:%M"),
+            "usuario": u.username if u else "Desconocido",
+            "monto": m.monto,
+            "tipo": m.tipo
+        })
+    db.close()
+    return {"historial": resultado}
