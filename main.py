@@ -1,6 +1,8 @@
 import os
-from fastapi import FastAPI, Depends, HTTPException, Header
+from fastapi import FastAPI, Depends, HTTPException, Header, Request, Form
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 from sqlalchemy import create_engine, Column, Float, Integer, String, DateTime
 from sqlalchemy.orm import declarative_base, sessionmaker
@@ -8,10 +10,8 @@ import datetime
 import random
 import string
 
-# --- BASE DE DATOS (Render inyecta DATABASE_URL) ---
+# --- BASE DE DATOS ---
 DATABASE_URL = os.environ.get("DATABASE_URL")
-
-# Corrección para usar psycopg2 en lugar de psycopg (v3)
 if DATABASE_URL and DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
 if DATABASE_URL and DATABASE_URL.startswith("postgresql://"):
@@ -27,18 +27,17 @@ class Usuario(Base):
     id = Column(Integer, primary_key=True, index=True)
     username = Column(String, unique=True, index=True)
     password = Column(String)
-    cuenta_id = Column(String, nullable=True) 
+    cuenta_id = Column(String, nullable=True)
 
 class Movimiento(Base):
     __tablename__ = "movimientos"
     id = Column(Integer, primary_key=True, index=True)
-    cuenta_id = Column(String, index=True) 
+    cuenta_id = Column(String, index=True)
     usuario_id = Column(Integer)
     monto = Column(Float)
-    tipo = Column(String) 
+    tipo = Column(String)
     fecha = Column(DateTime, default=datetime.datetime.utcnow)
 
-# Creamos las tablas en la base de datos de Render
 Base.metadata.create_all(bind=engine)
 
 app = FastAPI()
@@ -46,7 +45,11 @@ app.add_middleware(
     CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
 )
 
-# --- ESQUEMAS ---
+# --- CONFIGURACIÓN DE TEMPLATES (Para páginas web) ---
+# En lugar de usar archivos separados, usaremos un string HTML directo para simplificar
+from jinja2 import Template
+
+# --- ESQUEMAS API ---
 class UserAuth(BaseModel):
     username: str
     password: str
@@ -54,7 +57,83 @@ class UserAuth(BaseModel):
 class MovimientoReq(BaseModel):
     monto: float
 
-# --- AUTENTICACIÓN ---
+# --- PÁGINA WEB DE INICIO (Registro/Login) ---
+@app.get("/", response_class=HTMLResponse)
+def home():
+    return """
+    <!DOCTYPE html>
+    <html lang="es">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Finanzas Compartidas</title>
+        <style>
+            body { font-family: Arial, sans-serif; background-color: #f4f4f9; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
+            .container { background: white; padding: 30px; border-radius: 10px; box-shadow: 0 4px 8px rgba(0,0,0,0.1); width: 300px; text-align: center; }
+            input { width: 90%; padding: 10px; margin: 10px 0; border: 1px solid #ccc; border-radius: 5px; }
+            button { width: 100%; padding: 10px; background-color: #28a745; color: white; border: none; border-radius: 5px; cursor: pointer; font-size: 16px; }
+            button:hover { background-color: #218838; }
+            .toggle { margin-top: 15px; font-size: 14px; color: #007bff; cursor: pointer; }
+            .hidden { display: none; }
+        </style>
+    </head>
+    <body>
+        <div class="container">
+            <h2 id="title">Registro</h2>
+            <form id="form" onsubmit="handleSubmit(event)">
+                <input type="text" id="username" placeholder="Usuario" required>
+                <input type="password" id="password" placeholder="Contraseña" required>
+                <button type="submit" id="submitBtn">Registrarse</button>
+            </form>
+            <div class="toggle" onclick="toggleMode()" id="toggleText">¿Ya tienes cuenta? Inicia sesión</div>
+            <div id="result" style="margin-top: 15px; font-weight: bold;"></div>
+        </div>
+
+        <script>
+            let isLogin = false;
+
+            function toggleMode() {
+                isLogin = !isLogin;
+                document.getElementById('title').innerText = isLogin ? 'Iniciar Sesión' : 'Registro';
+                document.getElementById('submitBtn').innerText = isLogin ? 'Entrar' : 'Registrarse';
+                document.getElementById('toggleText').innerText = isLogin ? '¿No tienes cuenta? Regístrate' : '¿Ya tienes cuenta? Inicia sesión';
+                document.getElementById('result').innerText = '';
+            }
+
+            async function handleSubmit(event) {
+                event.preventDefault();
+                const username = document.getElementById('username').value;
+                const password = document.getElementById('password').value;
+                const endpoint = isLogin ? '/api/login' : '/api/register';
+                
+                const response = await fetch(endpoint, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username, password })
+                });
+
+                const data = await response.json();
+                const resultDiv = document.getElementById('result');
+
+                if (response.ok) {
+                    if (isLogin) {
+                        resultDiv.style.color = 'green';
+                        resultDiv.innerText = `¡Bienvenido! Tu ID es: ${data.user_id}. Abre la App de Android.`;
+                    } else {
+                        resultDiv.style.color = 'green';
+                        resultDiv.innerText = `¡Registrado! Tu ID: ${data.user_id}. Tu código de cuenta: ${data.cuenta_id}. Compártelo con tus amigos.`;
+                    }
+                } else {
+                    resultDiv.style.color = 'red';
+                    resultDiv.innerText = data.detail || 'Error en el servidor';
+                }
+            }
+        </script>
+    </body>
+    </html>
+    """
+
+# --- API ENDPOINTS ---
 def get_current_user(x_user_id: int = Header(None)):
     if x_user_id is None: raise HTTPException(status_code=401, detail="Falta Header x-user-id")
     db = SessionLocal()
@@ -63,7 +142,6 @@ def get_current_user(x_user_id: int = Header(None)):
     if not user: raise HTTPException(status_code=401, detail="Usuario no existe")
     return user
 
-# --- ENDPOINTS ---
 @app.post("/api/register")
 def register(user: UserAuth):
     db = SessionLocal()
