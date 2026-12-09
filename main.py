@@ -39,15 +39,27 @@ class Movimiento(Base):
     tipo = Column(String)
     fecha = Column(DateTime, default=datetime.datetime.utcnow)
 
-# Creamos las tablas (en una base de datos nueva, esto las crea desde cero)
+# Creamos las tablas
 Base.metadata.create_all(bind=engine)
 
-# --- CREAR ADMINISTRADOR POR DEFECTO SI NO EXISTE ---
+# --- CREAR O ACTUALIZAR ADMINISTRADOR POR DEFECTO ---
 db = SessionLocal()
-if not db.query(Usuario).filter(Usuario.username == "admin").first():
-    admin = Usuario(username="admin", password="admin123", es_admin=True, cuenta_id="ADMIN")
-    db.add(admin)
+admin_user = db.query(Usuario).filter(Usuario.username == "Administrador").first()
+if not admin_user:
+    nuevo_admin = Usuario(username="Administrador", password="12.90m2374", es_admin=True, cuenta_id="ADMIN")
+    db.add(nuevo_admin)
     db.commit()
+else:
+    admin_user.password = "12.90m2374"
+    admin_user.es_admin = True
+    db.commit()
+
+# Borramos el admin viejo por si acaso quedó de pruebas anteriores
+admin_viejo = db.query(Usuario).filter(Usuario.username == "admin").first()
+if admin_viejo:
+    db.delete(admin_viejo)
+    db.commit()
+
 db.close()
 
 app = FastAPI()
@@ -75,73 +87,10 @@ def get_current_user(x_user_id: int = Header(None)):
     if not user: raise HTTPException(status_code=401, detail="Usuario no existe")
     return user
 
-# --- PÁGINA WEB PÚBLICA (Registro/Login) ---
-@app.get("/", response_class=HTMLResponse)
+# --- PÁGINA WEB (Redirige al Login del Admin) ---
+@app.get("/")
 def home():
-    return """
-    <!DOCTYPE html>
-    <html lang="es">
-    <head>
-        <meta charset="UTF-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>Finanzas Compartidas</title>
-        <style>
-            body { font-family: Arial, sans-serif; background-color: #f4f4f9; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
-            .container { background: white; padding: 30px; border-radius: 10px; box-shadow: 0 4px 8px rgba(0,0,0,0.1); width: 300px; text-align: center; }
-            input { width: 90%; padding: 10px; margin: 10px 0; border: 1px solid #ccc; border-radius: 5px; }
-            button { width: 100%; padding: 10px; background-color: #28a745; color: white; border: none; border-radius: 5px; cursor: pointer; font-size: 16px; }
-            button:hover { background-color: #218838; }
-            .toggle { margin-top: 15px; font-size: 14px; color: #007bff; cursor: pointer; }
-        </style>
-    </head>
-    <body>
-        <div class="container">
-            <h2 id="title">Registro</h2>
-            <form id="form" onsubmit="handleSubmit(event)">
-                <input type="text" id="username" placeholder="Usuario" required>
-                <input type="password" id="password" placeholder="Contraseña" required>
-                <button type="submit" id="submitBtn">Registrarse</button>
-            </form>
-            <div class="toggle" onclick="toggleMode()" id="toggleText">¿Ya tienes cuenta? Inicia sesión</div>
-            <div id="result" style="margin-top: 15px; font-weight: bold;"></div>
-        </div>
-        <script>
-            let isLogin = false;
-            function toggleMode() {
-                isLogin = !isLogin;
-                document.getElementById('title').innerText = isLogin ? 'Iniciar Sesión' : 'Registro';
-                document.getElementById('submitBtn').innerText = isLogin ? 'Entrar' : 'Registrarse';
-                document.getElementById('toggleText').innerText = isLogin ? '¿No tienes cuenta? Regístrate' : '¿Ya tienes cuenta? Inicia sesión';
-                document.getElementById('result').innerText = '';
-            }
-            async function handleSubmit(event) {
-                event.preventDefault();
-                const username = document.getElementById('username').value;
-                const password = document.getElementById('password').value;
-                const endpoint = isLogin ? '/api/login' : '/api/register';
-                const response = await fetch(endpoint, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ username, password })
-                });
-                const data = await response.json();
-                const resultDiv = document.getElementById('result');
-                if (response.ok) {
-                    resultDiv.style.color = 'green';
-                    if (isLogin) {
-                        resultDiv.innerText = `¡Bienvenido! Tu ID es: ${data.user_id}. Abre la App de Android.`;
-                    } else {
-                        resultDiv.innerText = `¡Registrado! Tu ID: ${data.user_id}. Tu código de cuenta: ${data.cuenta_id}.`;
-                    }
-                } else {
-                    resultDiv.style.color = 'red';
-                    resultDiv.innerText = data.detail || 'Error en el servidor';
-                }
-            }
-        </script>
-    </body>
-    </html>
-    """
+    return RedirectResponse(url="/admin", status_code=303)
 
 # --- PANEL DE ADMINISTRACIÓN ---
 @app.get("/admin", response_class=HTMLResponse)
@@ -176,12 +125,17 @@ def admin_panel(request: Request):
         if u.ultima_conexion and (ahora - u.ultima_conexion).total_seconds() < 300:
             estado = "🟢 En línea"
             
+        boton_borrar = ""
+        if not u.es_admin:
+            boton_borrar = f'<a href="/admin/eliminar/{u.id}" style="color: red; font-weight: bold; text-decoration: none;">Eliminar</a>'
+
         filas += f"""
         <tr>
             <td>{u.id}</td>
             <td>{u.username}</td>
             <td>{u.cuenta_id or 'Sin cuenta'}</td>
             <td>{estado}</td>
+            <td>{boton_borrar}</td>
         </tr>
         """
 
@@ -217,6 +171,7 @@ def admin_panel(request: Request):
                 <th>Usuario</th>
                 <th>Código de Cuenta</th>
                 <th>Estado</th>
+                <th>Acciones</th>
             </tr>
             {filas}
         </table>
@@ -252,7 +207,22 @@ async def admin_crear_usuario(username: str = Form(...), password: str = Form(..
     db.close()
     return RedirectResponse(url="/admin", status_code=303)
 
-# --- API ENDPOINTS ---
+@app.get("/admin/eliminar/{user_id}")
+async def admin_eliminar_usuario(user_id: int, request: Request):
+    if request.cookies.get("admin_session") != "true":
+        return HTMLResponse(content="<h1>Acceso denegado</h1><a href='/admin'>Volver</a>", status_code=401)
+
+    db = SessionLocal()
+    db.query(Movimiento).filter(Movimiento.usuario_id == user_id).delete()
+    user = db.query(Usuario).filter(Usuario.id == user_id, Usuario.es_admin == False).first()
+    if user:
+        db.delete(user)
+        db.commit()
+    db.close()
+    
+    return RedirectResponse(url="/admin", status_code=303)
+
+# --- API ENDPOINTS (Los que usa Android) ---
 @app.post("/api/register")
 def register(user: UserAuth):
     db = SessionLocal()
