@@ -3,7 +3,7 @@ from fastapi import FastAPI, Depends, HTTPException, Header, Request, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
-from sqlalchemy import create_engine, Column, Float, Integer, String, DateTime, Boolean
+from sqlalchemy import create_engine, Column, Float, Integer, String, DateTime, Boolean, text
 from sqlalchemy.orm import declarative_base, sessionmaker
 import datetime
 import random
@@ -39,9 +39,7 @@ class Movimiento(Base):
     tipo = Column(String)
     fecha = Column(DateTime, default=datetime.datetime.utcnow)
 
-# ⚠️ ESTO BORRA LAS TABLAS VIEJAS PARA QUE SE CREEN CON LA NUEVA COLUMNA
-Base.metadata.drop_all(bind=engine) 
-# Creamos las tablas nuevas
+# Creamos las tablas (en una base de datos nueva, esto las crea desde cero)
 Base.metadata.create_all(bind=engine)
 
 # --- CREAR ADMINISTRADOR POR DEFECTO SI NO EXISTE ---
