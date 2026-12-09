@@ -39,6 +39,9 @@ class Movimiento(Base):
     tipo = Column(String)
     fecha = Column(DateTime, default=datetime.datetime.utcnow)
 
+# ⚠️ ESTO BORRA LAS TABLAS VIEJAS PARA QUE SE CREEN CON LA NUEVA COLUMNA
+Base.metadata.drop_all(bind=engine) 
+# Creamos las tablas nuevas
 Base.metadata.create_all(bind=engine)
 
 # --- CREAR ADMINISTRADOR POR DEFECTO SI NO EXISTE ---
