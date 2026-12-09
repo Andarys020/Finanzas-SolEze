@@ -10,9 +10,12 @@ import string
 
 # --- BASE DE DATOS (Render inyecta DATABASE_URL) ---
 DATABASE_URL = os.environ.get("DATABASE_URL")
-# Render a veces da la URL con 'postgres://', la corregimos para SQLAlchemy
+
+# Corrección para usar psycopg2 en lugar de psycopg (v3)
 if DATABASE_URL and DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+if DATABASE_URL and DATABASE_URL.startswith("postgresql://"):
+    DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg2://", 1)
 
 engine = create_engine(DATABASE_URL)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
