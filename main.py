@@ -1,7 +1,7 @@
 import os
 from fastapi import FastAPI, Depends, HTTPException, Header, Request, Form
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy import create_engine, Column, Float, Integer, String, DateTime, Boolean
 from sqlalchemy.orm import declarative_base, sessionmaker
@@ -20,15 +20,15 @@ engine = create_engine(DATABASE_URL)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
-# --- MODELOS ACTUALIZADOS ---
+# --- MODELOS ---
 class Usuario(Base):
     __tablename__ = "usuarios"
     id = Column(Integer, primary_key=True, index=True)
     username = Column(String, unique=True, index=True)
     password = Column(String)
     cuenta_id = Column(String, nullable=True)
-    es_admin = Column(Boolean, default=False) # Nuevo campo
-    ultima_conexion = Column(DateTime, nullable=True) # Para saber si está online
+    es_admin = Column(Boolean, default=False)
+    ultima_conexion = Column(DateTime, nullable=True)
 
 class Movimiento(Base):
     __tablename__ = "movimientos"
@@ -44,7 +44,6 @@ Base.metadata.create_all(bind=engine)
 # --- CREAR ADMINISTRADOR POR DEFECTO SI NO EXISTE ---
 db = SessionLocal()
 if not db.query(Usuario).filter(Usuario.username == "admin").first():
-    # Creamos el admin con contraseña "admin123"
     admin = Usuario(username="admin", password="admin123", es_admin=True, cuenta_id="ADMIN")
     db.add(admin)
     db.commit()
@@ -69,14 +68,13 @@ def get_current_user(x_user_id: int = Header(None)):
     db = SessionLocal()
     user = db.query(Usuario).filter(Usuario.id == x_user_id).first()
     if user:
-        # Actualizamos la última conexión cada vez que usan la app
         user.ultima_conexion = datetime.datetime.utcnow()
         db.commit()
     db.close()
     if not user: raise HTTPException(status_code=401, detail="Usuario no existe")
     return user
 
-# --- PÁGINA WEB DE REGISTRO (La que ya tenías) ---
+# --- PÁGINA WEB PÚBLICA (Registro/Login) ---
 @app.get("/", response_class=HTMLResponse)
 def home():
     return """
@@ -144,14 +142,12 @@ def home():
     </html>
     """
 
-# --- PANEL DE ADMINISTRACIÓN (NUEVO) ---
+# --- PANEL DE ADMINISTRACIÓN ---
 @app.get("/admin", response_class=HTMLResponse)
 def admin_panel(request: Request):
-    # Verificamos si el admin está logueado usando una cookie simple
     is_admin = request.cookies.get("admin_session") == "true"
     
     if not is_admin:
-        # Si no está logueado, mostramos formulario de login de admin
         return """
         <html>
         <head><title>Admin Login</title></head>
@@ -168,16 +164,13 @@ def admin_panel(request: Request):
         </html>
         """
     
-    # Si ya está logueado, mostramos la tabla de usuarios
     db = SessionLocal()
     usuarios = db.query(Usuario).all()
     db.close()
     
-    # Generar el HTML de la tabla
     filas = ""
     ahora = datetime.datetime.utcnow()
     for u in usuarios:
-        # Si se conectó en los últimos 5 minutos, está "En línea"
         estado = "🔴 Desconectado"
         if u.ultima_conexion and (ahora - u.ultima_conexion).total_seconds() < 300:
             estado = "🟢 En línea"
@@ -233,13 +226,11 @@ def admin_panel(request: Request):
 # --- RUTAS DE ACCIÓN DEL ADMIN ---
 @app.post("/admin/login")
 async def admin_login(username: str = Form(...), password: str = Form(...)):
-    # Verificamos las credenciales del admin (admin/admin123)
     db = SessionLocal()
     user = db.query(Usuario).filter(Usuario.username == username, Usuario.password == password, Usuario.es_admin == True).first()
     db.close()
     
     if user:
-        # Si es correcto, creamos la cookie y redirigimos al panel
         response = RedirectResponse(url="/admin", status_code=303)
         response.set_cookie(key="admin_session", value="true", httponly=True)
         return response
@@ -260,7 +251,7 @@ async def admin_crear_usuario(username: str = Form(...), password: str = Form(..
     db.close()
     return RedirectResponse(url="/admin", status_code=303)
 
-# --- API ENDPOINTS (Los que usa Android) ---
+# --- API ENDPOINTS ---
 @app.post("/api/register")
 def register(user: UserAuth):
     db = SessionLocal()
@@ -280,7 +271,7 @@ def login(user: UserAuth):
     db = SessionLocal()
     db_user = db.query(Usuario).filter(Usuario.username == user.username, Usuario.password == user.password).first()
     if db_user:
-        db_user.ultima_conexion = datetime.datetime.utcnow() # Marcamos que se conectó
+        db_user.ultima_conexion = datetime.datetime.utcnow()
         db.commit()
     db.close()
     if not db_user:
