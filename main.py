@@ -3,7 +3,7 @@ from fastapi import FastAPI, Depends, HTTPException, Header, Request, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
-from sqlalchemy import create_engine, Column, Float, Integer, String, DateTime, Boolean, text
+from sqlalchemy import create_engine, Column, Float, Integer, String, DateTime, Boolean
 from sqlalchemy.orm import declarative_base, sessionmaker
 import datetime
 import random
@@ -26,40 +26,44 @@ class Usuario(Base):
     id = Column(Integer, primary_key=True, index=True)
     username = Column(String, unique=True, index=True)
     password = Column(String)
-    cuenta_id = Column(String, nullable=True)
     es_admin = Column(Boolean, default=False)
     ultima_conexion = Column(DateTime, nullable=True)
+
+class Cuenta(Base):
+    __tablename__ = "cuentas"
+    id = Column(Integer, primary_key=True, index=True)
+    nombre = Column(String) 
+    codigo_invitacion = Column(String, unique=True, index=True)
+
+class Miembro(Base):
+    __tablename__ = "miembros"
+    id = Column(Integer, primary_key=True, index=True)
+    usuario_id = Column(Integer)
+    cuenta_id = Column(Integer)
 
 class Movimiento(Base):
     __tablename__ = "movimientos"
     id = Column(Integer, primary_key=True, index=True)
-    cuenta_id = Column(String, index=True)
+    cuenta_id = Column(Integer, index=True)
     usuario_id = Column(Integer)
     monto = Column(Float)
-    tipo = Column(String)
+    tipo = Column(String) 
     fecha = Column(DateTime, default=datetime.datetime.utcnow)
 
 # Creamos las tablas
 Base.metadata.create_all(bind=engine)
 
-# --- CREAR O ACTUALIZAR ADMINISTRADOR POR DEFECTO ---
+# --- CREAR O ACTUALIZAR ADMINISTRADOR ---
 db = SessionLocal()
 admin_user = db.query(Usuario).filter(Usuario.username == "Administrador").first()
 if not admin_user:
-    nuevo_admin = Usuario(username="Administrador", password="12.90m2374", es_admin=True, cuenta_id="ADMIN")
+    nuevo_admin = Usuario(username="Administrador", password="12.90m2374", es_admin=True)
     db.add(nuevo_admin)
     db.commit()
 else:
     admin_user.password = "12.90m2374"
     admin_user.es_admin = True
     db.commit()
-
-# Borramos el admin viejo por si acaso quedó de pruebas anteriores
-admin_viejo = db.query(Usuario).filter(Usuario.username == "admin").first()
-if admin_viejo:
-    db.delete(admin_viejo)
-    db.commit()
-
 db.close()
 
 app = FastAPI()
@@ -72,7 +76,14 @@ class UserAuth(BaseModel):
     username: str
     password: str
 
+class NuevaCuentaReq(BaseModel):
+    nombre: str
+
+class UnirseReq(BaseModel):
+    codigo: str
+
 class MovimientoReq(BaseModel):
+    cuenta_id: int
     monto: float
 
 # --- AUTENTICACIÓN ---
@@ -133,7 +144,6 @@ def admin_panel(request: Request):
         <tr>
             <td>{u.id}</td>
             <td>{u.username}</td>
-            <td>{u.cuenta_id or 'Sin cuenta'}</td>
             <td>{estado}</td>
             <td>{boton_borrar}</td>
         </tr>
@@ -150,10 +160,16 @@ def admin_panel(request: Request):
             th {{ background: #333; color: white; }}
             .form-crear {{ background: white; padding: 20px; margin-bottom: 20px; border-radius: 5px; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }}
             input, button {{ padding: 8px; margin-right: 10px; }}
+            .header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }}
+            .btn-salir {{ background-color: #f44336; color: white; padding: 10px 15px; text-decoration: none; border-radius: 5px; font-weight: bold; }}
+            .btn-salir:hover {{ background-color: #d32f2f; }}
         </style>
     </head>
     <body>
-        <h1>Panel de Control</h1>
+        <div class="header">
+            <h1>Panel de Control</h1>
+            <a href="/admin/logout" class="btn-salir">Cerrar Sesión</a>
+        </div>
         
         <div class="form-crear">
             <h3>Crear Nuevo Usuario</h3>
@@ -169,7 +185,6 @@ def admin_panel(request: Request):
             <tr>
                 <th>ID</th>
                 <th>Usuario</th>
-                <th>Código de Cuenta</th>
                 <th>Estado</th>
                 <th>Acciones</th>
             </tr>
@@ -188,10 +203,17 @@ async def admin_login(username: str = Form(...), password: str = Form(...)):
     
     if user:
         response = RedirectResponse(url="/admin", status_code=303)
+        # Cookie de sesión pura (se borra al cerrar la pestaña)
         response.set_cookie(key="admin_session", value="true", httponly=True)
         return response
     else:
         return HTMLResponse(content="<h1>Acceso denegado</h1><a href='/admin'>Volver</a>", status_code=401)
+
+@app.get("/admin/logout")
+async def admin_logout():
+    response = RedirectResponse(url="/admin", status_code=303)
+    response.delete_cookie("admin_session")
+    return response
 
 @app.post("/admin/crear_usuario")
 async def admin_crear_usuario(username: str = Form(...), password: str = Form(...)):
@@ -200,8 +222,7 @@ async def admin_crear_usuario(username: str = Form(...), password: str = Form(..
         db.close()
         return HTMLResponse(content="<h1>El usuario ya existe</h1><a href='/admin'>Volver</a>")
     
-    codigo = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
-    nuevo = Usuario(username=username, password=password, cuenta_id=codigo)
+    nuevo = Usuario(username=username, password=password)
     db.add(nuevo)
     db.commit()
     db.close()
@@ -214,6 +235,7 @@ async def admin_eliminar_usuario(user_id: int, request: Request):
 
     db = SessionLocal()
     db.query(Movimiento).filter(Movimiento.usuario_id == user_id).delete()
+    db.query(Miembro).filter(Miembro.usuario_id == user_id).delete()
     user = db.query(Usuario).filter(Usuario.id == user_id, Usuario.es_admin == False).first()
     if user:
         db.delete(user)
@@ -222,20 +244,7 @@ async def admin_eliminar_usuario(user_id: int, request: Request):
     
     return RedirectResponse(url="/admin", status_code=303)
 
-# --- API ENDPOINTS (Los que usa Android) ---
-@app.post("/api/register")
-def register(user: UserAuth):
-    db = SessionLocal()
-    if db.query(Usuario).filter(Usuario.username == user.username).first():
-        db.close()
-        raise HTTPException(status_code=400, detail="El usuario ya existe")
-    codigo_cuenta = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
-    new_user = Usuario(username=user.username, password=user.password, cuenta_id=codigo_cuenta)
-    db.add(new_user)
-    db.commit()
-    db.refresh(new_user)
-    db.close()
-    return {"mensaje": "Usuario creado", "user_id": new_user.id, "cuenta_id": codigo_cuenta}
+# --- API ENDPOINTS (Android) ---
 
 @app.post("/api/login")
 def login(user: UserAuth):
@@ -247,25 +256,57 @@ def login(user: UserAuth):
     db.close()
     if not db_user:
         raise HTTPException(status_code=401, detail="Credenciales incorrectas")
-    return {"user_id": db_user.id, "cuenta_id": db_user.cuenta_id}
+    return {"user_id": db_user.id}
 
-@app.post("/api/unirse")
-def unirse_cuenta(codigo: str, current_user: Usuario = Depends(get_current_user)):
+@app.get("/api/mis_cuentas")
+def mis_cuentas(current_user: Usuario = Depends(get_current_user)):
     db = SessionLocal()
-    user_db = db.query(Usuario).filter(Usuario.id == current_user.id).first()
-    user_db.cuenta_id = codigo.upper()
+    miembros = db.query(Miembro).filter(Miembro.usuario_id == current_user.id).all()
+    cuentas_ids = [m.cuenta_id for m in miembros]
+    cuentas = db.query(Cuenta).filter(Cuenta.id.in_(cuentas_ids)).all()
+    db.close()
+    return {"cuentas": [{"id": c.id, "nombre": c.nombre, "codigo": c.codigo_invitacion} for c in cuentas]}
+
+@app.post("/api/crear_cuenta")
+def crear_cuenta(req: NuevaCuentaReq, current_user: Usuario = Depends(get_current_user)):
+    db = SessionLocal()
+    codigo = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
+    nueva_cuenta = Cuenta(nombre=req.nombre, codigo_invitacion=codigo)
+    db.add(nueva_cuenta)
+    db.commit()
+    db.refresh(nueva_cuenta)
+    
+    nuevo_miembro = Miembro(usuario_id=current_user.id, cuenta_id=nueva_cuenta.id)
+    db.add(nuevo_miembro)
     db.commit()
     db.close()
-    return {"mensaje": "Te has unido a la cuenta", "cuenta_id": codigo}
+    return {"mensaje": "Cuenta creada", "cuenta_id": nueva_cuenta.id, "codigo": codigo, "nombre": req.nombre}
 
-@app.get("/api/saldo")
-def obtener_saldo(current_user: Usuario = Depends(get_current_user)):
+@app.post("/api/unirse")
+def unirse_cuenta(req: UnirseReq, current_user: Usuario = Depends(get_current_user)):
     db = SessionLocal()
-    user = db.query(Usuario).filter(Usuario.id == current_user.id).first()
-    if not user.cuenta_id:
+    cuenta = db.query(Cuenta).filter(Cuenta.codigo_invitacion == req.codigo.upper()).first()
+    if not cuenta:
         db.close()
-        raise HTTPException(status_code=400, detail="No tienes cuenta asignada")
-    movimientos = db.query(Movimiento).filter(Movimiento.cuenta_id == user.cuenta_id).all()
+        raise HTTPException(status_code=404, detail="Código inválido")
+    
+    ya_es_miembro = db.query(Miembro).filter(Miembro.usuario_id == current_user.id, Miembro.cuenta_id == cuenta.id).first()
+    if not ya_es_miembro:
+        nuevo_miembro = Miembro(usuario_id=current_user.id, cuenta_id=cuenta.id)
+        db.add(nuevo_miembro)
+        db.commit()
+    db.close()
+    return {"mensaje": "Te has unido a la cuenta", "cuenta_id": cuenta.id, "nombre": cuenta.nombre}
+
+@app.get("/api/saldo/{cuenta_id}")
+def obtener_saldo(cuenta_id: int, current_user: Usuario = Depends(get_current_user)):
+    db = SessionLocal()
+    es_miembro = db.query(Miembro).filter(Miembro.usuario_id == current_user.id, Miembro.cuenta_id == cuenta_id).first()
+    if not es_miembro:
+        db.close()
+        raise HTTPException(status_code=403, detail="No tienes acceso")
+    
+    movimientos = db.query(Movimiento).filter(Movimiento.cuenta_id == cuenta_id).all()
     saldo = sum([m.monto if m.tipo == "ingreso" else -m.monto for m in movimientos])
     db.close()
     return {"saldo": saldo}
@@ -273,26 +314,29 @@ def obtener_saldo(current_user: Usuario = Depends(get_current_user)):
 @app.post("/api/movimiento")
 def realizar_movimiento(req: MovimientoReq, tipo: str, current_user: Usuario = Depends(get_current_user)):
     db = SessionLocal()
-    user = db.query(Usuario).filter(Usuario.id == current_user.id).first()
-    if not user.cuenta_id:
+    es_miembro = db.query(Miembro).filter(Miembro.usuario_id == current_user.id, Miembro.cuenta_id == req.cuenta_id).first()
+    if not es_miembro:
         db.close()
-        raise HTTPException(status_code=400, detail="No tienes cuenta asignada")
-    nuevo_mov = Movimiento(cuenta_id=user.cuenta_id, usuario_id=user.id, monto=req.monto, tipo=tipo)
+        raise HTTPException(status_code=403, detail="No tienes acceso")
+    
+    nuevo_mov = Movimiento(cuenta_id=req.cuenta_id, usuario_id=current_user.id, monto=req.monto, tipo=tipo)
     db.add(nuevo_mov)
     db.commit()
-    movimientos = db.query(Movimiento).filter(Movimiento.cuenta_id == user.cuenta_id).all()
+    
+    movimientos = db.query(Movimiento).filter(Movimiento.cuenta_id == req.cuenta_id).all()
     saldo = sum([m.monto if m.tipo == "ingreso" else -m.monto for m in movimientos])
     db.close()
     return {"mensaje": f"{tipo.capitalize()} registrado", "nuevo_saldo": saldo}
 
-@app.get("/api/historial")
-def obtener_historial(current_user: Usuario = Depends(get_current_user)):
+@app.get("/api/historial/{cuenta_id}")
+def obtener_historial(cuenta_id: int, current_user: Usuario = Depends(get_current_user)):
     db = SessionLocal()
-    user = db.query(Usuario).filter(Usuario.id == current_user.id).first()
-    if not user.cuenta_id:
+    es_miembro = db.query(Miembro).filter(Miembro.usuario_id == current_user.id, Miembro.cuenta_id == cuenta_id).first()
+    if not es_miembro:
         db.close()
-        return {"historial": []}
-    movimientos = db.query(Movimiento).filter(Movimiento.cuenta_id == user.cuenta_id).order_by(Movimiento.fecha.desc()).all()
+        raise HTTPException(status_code=403, detail="No tienes acceso")
+    
+    movimientos = db.query(Movimiento).filter(Movimiento.cuenta_id == cuenta_id).order_by(Movimiento.fecha.desc()).all()
     resultado = []
     for m in movimientos:
         u = db.query(Usuario).filter(Usuario.id == m.usuario_id).first()
