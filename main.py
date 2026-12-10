@@ -280,47 +280,58 @@ def mis_cuentas(current_user: Usuario = Depends(get_current_user)):
     finally:
         db.close()
 
-# 3. Crear una nueva cuenta (CORREGIDO)
+# 3. Crear una nueva cuenta (CORREGIDO CON TRY/EXCEPT)
 @app.post("/api/crear_cuenta")
 def crear_cuenta(req: NuevaCuentaReq, current_user: Usuario = Depends(get_current_user)):
     db = SessionLocal()
-    codigo = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
-    nueva_cuenta = Cuenta(nombre=req.nombre, codigo_invitacion=codigo)
-    db.add(nueva_cuenta)
-    db.commit()
-    db.refresh(nueva_cuenta)
-    
-    # Guardamos los datos ANTES de cerrar
-    cuenta_id = nueva_cuenta.id
-    codigo_invitacion = nueva_cuenta.codigo_invitacion
-    
-    nuevo_miembro = Miembro(usuario_id=current_user.id, cuenta_id=cuenta_id)
-    db.add(nuevo_miembro)
-    db.commit()
-    db.close()
-    
-    # Devolvemos los datos guardados
-    return {"mensaje": "Cuenta creada", "cuenta_id": cuenta_id, "codigo": codigo_invitacion, "nombre": req.nombre}
-
-# 4. Unirse a una cuenta compartida (CORREGIDO)
-@app.post("/api/unirse")
-def unirse_cuenta(req: UnirseReq, current_user: Usuario = Depends(get_current_user)):
-    db = SessionLocal()
-    cuenta = db.query(Cuenta).filter(Cuenta.codigo_invitacion == req.codigo.upper()).first()
-    if not cuenta:
-        db.close()
-        raise HTTPException(status_code=404, detail="Código inválido")
-    
-    cuenta_id = cuenta.id
-    nombre = cuenta.nombre
-    
-    ya_es_miembro = db.query(Miembro).filter(Miembro.usuario_id == current_user.id, Miembro.cuenta_id == cuenta_id).first()
-    if not ya_es_miembro:
+    try:
+        codigo = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
+        nueva_cuenta = Cuenta(nombre=req.nombre, codigo_invitacion=codigo)
+        db.add(nueva_cuenta)
+        db.commit()
+        db.refresh(nueva_cuenta)
+        
+        # Guardamos los datos ANTES de cerrar
+        cuenta_id = nueva_cuenta.id
+        codigo_invitacion = nueva_cuenta.codigo_invitacion
+        
         nuevo_miembro = Miembro(usuario_id=current_user.id, cuenta_id=cuenta_id)
         db.add(nuevo_miembro)
         db.commit()
-    db.close()
-    return {"mensaje": "Te has unido a la cuenta", "cuenta_id": cuenta_id, "nombre": nombre}
+        
+        return {"mensaje": "Cuenta creada", "cuenta_id": cuenta_id, "codigo": codigo_invitacion, "nombre": req.nombre}
+    except Exception as e:
+        print(f"Error creando cuenta: {e}")
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Error interno al crear la cuenta")
+    finally:
+        db.close()
+
+# 4. Unirse a una cuenta compartida (CORREGIDO CON TRY/EXCEPT)
+@app.post("/api/unirse")
+def unirse_cuenta(req: UnirseReq, current_user: Usuario = Depends(get_current_user)):
+    db = SessionLocal()
+    try:
+        cuenta = db.query(Cuenta).filter(Cuenta.codigo_invitacion == req.codigo.upper()).first()
+        if not cuenta:
+            raise HTTPException(status_code=404, detail="Código inválido")
+        
+        cuenta_id = cuenta.id
+        nombre = cuenta.nombre
+        
+        ya_es_miembro = db.query(Miembro).filter(Miembro.usuario_id == current_user.id, Miembro.cuenta_id == cuenta_id).first()
+        if not ya_es_miembro:
+            nuevo_miembro = Miembro(usuario_id=current_user.id, cuenta_id=cuenta_id)
+            db.add(nuevo_miembro)
+            db.commit()
+            
+        return {"mensaje": "Te has unido a la cuenta", "cuenta_id": cuenta_id, "nombre": nombre}
+    except Exception as e:
+        print(f"Error uniendo cuenta: {e}")
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Error interno al unirse")
+    finally:
+        db.close()
 
 # 5. Obtener Saldo de una cuenta
 @app.get("/api/saldo/{cuenta_id}")
