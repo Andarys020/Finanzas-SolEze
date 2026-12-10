@@ -280,15 +280,15 @@ def mis_cuentas(current_user: Usuario = Depends(get_current_user)):
     finally:
         db.close()
 
-# 3. Crear una nueva cuenta (CORREGIDO Y PROTEGIDO)
+# 3. Crear una nueva cuenta (SOLUCIÓN DEFINITIVA)
 @app.post("/api/crear_cuenta")
-def crear_cuenta(req: NuevaCuentaReq, current_user: Usuario = Depends(get_current_user)):
+def crear_cuenta(req: NuevaCuentaReq, x_user_id: int = Header(...)):
     db = SessionLocal()
     try:
-        # Buscamos al usuario de nuevo en ESTA sesión para evitar el DetachedInstanceError
-        user_db = db.query(Usuario).filter(Usuario.id == current_user.id).first()
+        # Buscamos al usuario directamente con el ID del header (evita el objeto huérfano)
+        user_db = db.query(Usuario).filter(Usuario.id == x_user_id).first()
         if not user_db:
-            raise HTTPException(status_code=404, detail="Usuario no encontrado")
+            raise HTTPException(status_code=401, detail="Usuario no válido")
 
         codigo = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
         nueva_cuenta = Cuenta(nombre=req.nombre, codigo_invitacion=codigo)
@@ -299,7 +299,6 @@ def crear_cuenta(req: NuevaCuentaReq, current_user: Usuario = Depends(get_curren
         cuenta_id = nueva_cuenta.id
         codigo_invitacion = nueva_cuenta.codigo_invitacion
         
-        # Usamos el ID del usuario que acabamos de buscar
         nuevo_miembro = Miembro(usuario_id=user_db.id, cuenta_id=cuenta_id)
         db.add(nuevo_miembro)
         db.commit()
@@ -312,7 +311,7 @@ def crear_cuenta(req: NuevaCuentaReq, current_user: Usuario = Depends(get_curren
     finally:
         db.close()
 
-# 4. Unirse a una cuenta compartida (PROTEGIDO)
+# 4. Unirse a una cuenta compartida
 @app.post("/api/unirse")
 def unirse_cuenta(req: UnirseReq, current_user: Usuario = Depends(get_current_user)):
     db = SessionLocal()
