@@ -50,7 +50,8 @@ class Movimiento(Base):
     tipo = Column(String) 
     fecha = Column(DateTime, default=datetime.datetime.utcnow)
 
-# Creamos las tablas
+# --- BORRAR TABLAS VIEJAS Y CREAR NUEVAS (SOLO PARA PRUEBAS) ---
+Base.metadata.drop_all(bind=engine)
 Base.metadata.create_all(bind=engine)
 
 # --- CREAR O ACTUALIZAR ADMINISTRADOR ---
@@ -261,7 +262,7 @@ def login(user: UserAuth):
     db.close()
     raise HTTPException(status_code=401, detail="Credenciales incorrectas")
 
-# 2. Obtener mis cuentas (SOLUCIÓN DEFINITIVA)
+# 2. Obtener mis cuentas
 @app.get("/api/mis_cuentas")
 def mis_cuentas(x_user_id: int = Header(...)):
     db = SessionLocal()
@@ -280,7 +281,7 @@ def mis_cuentas(x_user_id: int = Header(...)):
     finally:
         db.close()
 
-# 3. Crear una nueva cuenta (SOLUCIÓN DEFINITIVA)
+# 3. Crear una nueva cuenta
 @app.post("/api/crear_cuenta")
 def crear_cuenta(req: NuevaCuentaReq, x_user_id: int = Header(...)):
     db = SessionLocal()
@@ -340,52 +341,65 @@ def unirse_cuenta(req: UnirseReq, x_user_id: int = Header(...)):
 @app.get("/api/saldo/{cuenta_id}")
 def obtener_saldo(cuenta_id: int, x_user_id: int = Header(...)):
     db = SessionLocal()
-    es_miembro = db.query(Miembro).filter(Miembro.usuario_id == x_user_id, Miembro.cuenta_id == cuenta_id).first()
-    if not es_miembro:
+    try:
+        es_miembro = db.query(Miembro).filter(Miembro.usuario_id == x_user_id, Miembro.cuenta_id == cuenta_id).first()
+        if not es_miembro:
+            raise HTTPException(status_code=403, detail="No tienes acceso")
+        
+        movimientos = db.query(Movimiento).filter(Movimiento.cuenta_id == cuenta_id).all()
+        saldo = sum([m.monto if m.tipo == "ingreso" else -m.monto for m in movimientos])
+        return {"saldo": saldo}
+    except Exception as e:
+        print(f"Error obteniendo saldo: {e}")
+        raise HTTPException(status_code=500, detail="Error interno")
+    finally:
         db.close()
-        raise HTTPException(status_code=403, detail="No tienes acceso")
-    
-    movimientos = db.query(Movimiento).filter(Movimiento.cuenta_id == cuenta_id).all()
-    saldo = sum([m.monto if m.tipo == "ingreso" else -m.monto for m in movimientos])
-    db.close()
-    return {"saldo": saldo}
 
 # 6. Registrar Movimiento en una cuenta
 @app.post("/api/movimiento")
 def realizar_movimiento(req: MovimientoReq, tipo: str, x_user_id: int = Header(...)):
     db = SessionLocal()
-    es_miembro = db.query(Miembro).filter(Miembro.usuario_id == x_user_id, Miembro.cuenta_id == req.cuenta_id).first()
-    if not es_miembro:
+    try:
+        es_miembro = db.query(Miembro).filter(Miembro.usuario_id == x_user_id, Miembro.cuenta_id == req.cuenta_id).first()
+        if not es_miembro:
+            raise HTTPException(status_code=403, detail="No tienes acceso")
+        
+        nuevo_mov = Movimiento(cuenta_id=req.cuenta_id, usuario_id=x_user_id, monto=req.monto, tipo=tipo)
+        db.add(nuevo_mov)
+        db.commit()
+        
+        movimientos = db.query(Movimiento).filter(Movimiento.cuenta_id == req.cuenta_id).all()
+        saldo = sum([m.monto if m.tipo == "ingreso" else -m.monto for m in movimientos])
+        return {"mensaje": f"{tipo.capitalize()} registrado", "nuevo_saldo": saldo}
+    except Exception as e:
+        print(f"Error registrando movimiento: {e}")
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Error interno")
+    finally:
         db.close()
-        raise HTTPException(status_code=403, detail="No tienes acceso")
-    
-    nuevo_mov = Movimiento(cuenta_id=req.cuenta_id, usuario_id=x_user_id, monto=req.monto, tipo=tipo)
-    db.add(nuevo_mov)
-    db.commit()
-    
-    movimientos = db.query(Movimiento).filter(Movimiento.cuenta_id == req.cuenta_id).all()
-    saldo = sum([m.monto if m.tipo == "ingreso" else -m.monto for m in movimientos])
-    db.close()
-    return {"mensaje": f"{tipo.capitalize()} registrado", "nuevo_saldo": saldo}
 
 # 7. Historial de una cuenta
 @app.get("/api/historial/{cuenta_id}")
 def obtener_historial(cuenta_id: int, x_user_id: int = Header(...)):
     db = SessionLocal()
-    es_miembro = db.query(Miembro).filter(Miembro.usuario_id == x_user_id, Miembro.cuenta_id == cuenta_id).first()
-    if not es_miembro:
+    try:
+        es_miembro = db.query(Miembro).filter(Miembro.usuario_id == x_user_id, Miembro.cuenta_id == cuenta_id).first()
+        if not es_miembro:
+            raise HTTPException(status_code=403, detail="No tienes acceso")
+        
+        movimientos = db.query(Movimiento).filter(Movimiento.cuenta_id == cuenta_id).order_by(Movimiento.fecha.desc()).all()
+        resultado = []
+        for m in movimientos:
+            u = db.query(Usuario).filter(Usuario.id == m.usuario_id).first()
+            resultado.append({
+                "fecha": m.fecha.strftime("%d/%m/%Y %H:%M"),
+                "usuario": u.username if u else "Desconocido",
+                "monto": m.monto,
+                "tipo": m.tipo
+            })
+        return {"historial": resultado}
+    except Exception as e:
+        print(f"Error obteniendo historial: {e}")
+        raise HTTPException(status_code=500, detail="Error interno")
+    finally:
         db.close()
-        raise HTTPException(status_code=403, detail="No tienes acceso")
-    
-    movimientos = db.query(Movimiento).filter(Movimiento.cuenta_id == cuenta_id).order_by(Movimiento.fecha.desc()).all()
-    resultado = []
-    for m in movimientos:
-        u = db.query(Usuario).filter(Usuario.id == m.usuario_id).first()
-        resultado.append({
-            "fecha": m.fecha.strftime("%d/%m/%Y %H:%M"),
-            "usuario": u.username if u else "Desconocido",
-            "monto": m.monto,
-            "tipo": m.tipo
-        })
-    db.close()
-    return {"historial": resultado}
