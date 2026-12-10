@@ -245,7 +245,7 @@ async def admin_eliminar_usuario(user_id: int, request: Request):
 
 # --- API ENDPOINTS (Android) ---
 
-# 1. Login (CORREGIDO)
+# 1. Login
 @app.post("/api/login")
 def login(user: UserAuth):
     db = SessionLocal()
@@ -254,7 +254,7 @@ def login(user: UserAuth):
     if db_user:
         db_user.ultima_conexion = datetime.datetime.utcnow()
         db.commit()
-        user_id = db_user.id  # <--- GUARDAMOS EL ID ANTES DE CERRAR
+        user_id = db_user.id
         db.close()
         return {"user_id": user_id}
     
@@ -280,22 +280,27 @@ def mis_cuentas(current_user: Usuario = Depends(get_current_user)):
     finally:
         db.close()
 
-# 3. Crear una nueva cuenta (CORREGIDO CON TRY/EXCEPT)
+# 3. Crear una nueva cuenta (CORREGIDO Y PROTEGIDO)
 @app.post("/api/crear_cuenta")
 def crear_cuenta(req: NuevaCuentaReq, current_user: Usuario = Depends(get_current_user)):
     db = SessionLocal()
     try:
+        # Buscamos al usuario de nuevo en ESTA sesión para evitar el DetachedInstanceError
+        user_db = db.query(Usuario).filter(Usuario.id == current_user.id).first()
+        if not user_db:
+            raise HTTPException(status_code=404, detail="Usuario no encontrado")
+
         codigo = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
         nueva_cuenta = Cuenta(nombre=req.nombre, codigo_invitacion=codigo)
         db.add(nueva_cuenta)
         db.commit()
         db.refresh(nueva_cuenta)
         
-        # Guardamos los datos ANTES de cerrar
         cuenta_id = nueva_cuenta.id
         codigo_invitacion = nueva_cuenta.codigo_invitacion
         
-        nuevo_miembro = Miembro(usuario_id=current_user.id, cuenta_id=cuenta_id)
+        # Usamos el ID del usuario que acabamos de buscar
+        nuevo_miembro = Miembro(usuario_id=user_db.id, cuenta_id=cuenta_id)
         db.add(nuevo_miembro)
         db.commit()
         
@@ -307,7 +312,7 @@ def crear_cuenta(req: NuevaCuentaReq, current_user: Usuario = Depends(get_curren
     finally:
         db.close()
 
-# 4. Unirse a una cuenta compartida (CORREGIDO CON TRY/EXCEPT)
+# 4. Unirse a una cuenta compartida (PROTEGIDO)
 @app.post("/api/unirse")
 def unirse_cuenta(req: UnirseReq, current_user: Usuario = Depends(get_current_user)):
     db = SessionLocal()
