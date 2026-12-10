@@ -261,12 +261,12 @@ def login(user: UserAuth):
     db.close()
     raise HTTPException(status_code=401, detail="Credenciales incorrectas")
 
-# 2. Obtener mis cuentas
+# 2. Obtener mis cuentas (SOLUCIÓN DEFINITIVA)
 @app.get("/api/mis_cuentas")
-def mis_cuentas(current_user: Usuario = Depends(get_current_user)):
+def mis_cuentas(x_user_id: int = Header(...)):
     db = SessionLocal()
     try:
-        miembros = db.query(Miembro).filter(Miembro.usuario_id == current_user.id).all()
+        miembros = db.query(Miembro).filter(Miembro.usuario_id == x_user_id).all()
         cuentas_ids = [m.cuenta_id for m in miembros]
         
         if not cuentas_ids:
@@ -285,7 +285,6 @@ def mis_cuentas(current_user: Usuario = Depends(get_current_user)):
 def crear_cuenta(req: NuevaCuentaReq, x_user_id: int = Header(...)):
     db = SessionLocal()
     try:
-        # Buscamos al usuario directamente con el ID del header (evita el objeto huérfano)
         user_db = db.query(Usuario).filter(Usuario.id == x_user_id).first()
         if not user_db:
             raise HTTPException(status_code=401, detail="Usuario no válido")
@@ -313,7 +312,7 @@ def crear_cuenta(req: NuevaCuentaReq, x_user_id: int = Header(...)):
 
 # 4. Unirse a una cuenta compartida
 @app.post("/api/unirse")
-def unirse_cuenta(req: UnirseReq, current_user: Usuario = Depends(get_current_user)):
+def unirse_cuenta(req: UnirseReq, x_user_id: int = Header(...)):
     db = SessionLocal()
     try:
         cuenta = db.query(Cuenta).filter(Cuenta.codigo_invitacion == req.codigo.upper()).first()
@@ -323,9 +322,9 @@ def unirse_cuenta(req: UnirseReq, current_user: Usuario = Depends(get_current_us
         cuenta_id = cuenta.id
         nombre = cuenta.nombre
         
-        ya_es_miembro = db.query(Miembro).filter(Miembro.usuario_id == current_user.id, Miembro.cuenta_id == cuenta_id).first()
+        ya_es_miembro = db.query(Miembro).filter(Miembro.usuario_id == x_user_id, Miembro.cuenta_id == cuenta_id).first()
         if not ya_es_miembro:
-            nuevo_miembro = Miembro(usuario_id=current_user.id, cuenta_id=cuenta_id)
+            nuevo_miembro = Miembro(usuario_id=x_user_id, cuenta_id=cuenta_id)
             db.add(nuevo_miembro)
             db.commit()
             
@@ -339,9 +338,9 @@ def unirse_cuenta(req: UnirseReq, current_user: Usuario = Depends(get_current_us
 
 # 5. Obtener Saldo de una cuenta
 @app.get("/api/saldo/{cuenta_id}")
-def obtener_saldo(cuenta_id: int, current_user: Usuario = Depends(get_current_user)):
+def obtener_saldo(cuenta_id: int, x_user_id: int = Header(...)):
     db = SessionLocal()
-    es_miembro = db.query(Miembro).filter(Miembro.usuario_id == current_user.id, Miembro.cuenta_id == cuenta_id).first()
+    es_miembro = db.query(Miembro).filter(Miembro.usuario_id == x_user_id, Miembro.cuenta_id == cuenta_id).first()
     if not es_miembro:
         db.close()
         raise HTTPException(status_code=403, detail="No tienes acceso")
@@ -353,14 +352,14 @@ def obtener_saldo(cuenta_id: int, current_user: Usuario = Depends(get_current_us
 
 # 6. Registrar Movimiento en una cuenta
 @app.post("/api/movimiento")
-def realizar_movimiento(req: MovimientoReq, tipo: str, current_user: Usuario = Depends(get_current_user)):
+def realizar_movimiento(req: MovimientoReq, tipo: str, x_user_id: int = Header(...)):
     db = SessionLocal()
-    es_miembro = db.query(Miembro).filter(Miembro.usuario_id == current_user.id, Miembro.cuenta_id == req.cuenta_id).first()
+    es_miembro = db.query(Miembro).filter(Miembro.usuario_id == x_user_id, Miembro.cuenta_id == req.cuenta_id).first()
     if not es_miembro:
         db.close()
         raise HTTPException(status_code=403, detail="No tienes acceso")
     
-    nuevo_mov = Movimiento(cuenta_id=req.cuenta_id, usuario_id=current_user.id, monto=req.monto, tipo=tipo)
+    nuevo_mov = Movimiento(cuenta_id=req.cuenta_id, usuario_id=x_user_id, monto=req.monto, tipo=tipo)
     db.add(nuevo_mov)
     db.commit()
     
@@ -371,9 +370,9 @@ def realizar_movimiento(req: MovimientoReq, tipo: str, current_user: Usuario = D
 
 # 7. Historial de una cuenta
 @app.get("/api/historial/{cuenta_id}")
-def obtener_historial(cuenta_id: int, current_user: Usuario = Depends(get_current_user)):
+def obtener_historial(cuenta_id: int, x_user_id: int = Header(...)):
     db = SessionLocal()
-    es_miembro = db.query(Miembro).filter(Miembro.usuario_id == current_user.id, Miembro.cuenta_id == cuenta_id).first()
+    es_miembro = db.query(Miembro).filter(Miembro.usuario_id == x_user_id, Miembro.cuenta_id == cuenta_id).first()
     if not es_miembro:
         db.close()
         raise HTTPException(status_code=403, detail="No tienes acceso")
