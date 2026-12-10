@@ -261,7 +261,7 @@ def login(user: UserAuth):
     db.close()
     raise HTTPException(status_code=401, detail="Credenciales incorrectas")
 
-# 2. Obtener mis cuentas (CON PROTECCIÓN PARA USUARIOS NUEVOS)
+# 2. Obtener mis cuentas
 @app.get("/api/mis_cuentas")
 def mis_cuentas(current_user: Usuario = Depends(get_current_user)):
     db = SessionLocal()
@@ -280,7 +280,7 @@ def mis_cuentas(current_user: Usuario = Depends(get_current_user)):
     finally:
         db.close()
 
-# 3. Crear una nueva cuenta
+# 3. Crear una nueva cuenta (CORREGIDO)
 @app.post("/api/crear_cuenta")
 def crear_cuenta(req: NuevaCuentaReq, current_user: Usuario = Depends(get_current_user)):
     db = SessionLocal()
@@ -290,13 +290,19 @@ def crear_cuenta(req: NuevaCuentaReq, current_user: Usuario = Depends(get_curren
     db.commit()
     db.refresh(nueva_cuenta)
     
-    nuevo_miembro = Miembro(usuario_id=current_user.id, cuenta_id=nueva_cuenta.id)
+    # Guardamos los datos ANTES de cerrar
+    cuenta_id = nueva_cuenta.id
+    codigo_invitacion = nueva_cuenta.codigo_invitacion
+    
+    nuevo_miembro = Miembro(usuario_id=current_user.id, cuenta_id=cuenta_id)
     db.add(nuevo_miembro)
     db.commit()
     db.close()
-    return {"mensaje": "Cuenta creada", "cuenta_id": nueva_cuenta.id, "codigo": codigo, "nombre": req.nombre}
+    
+    # Devolvemos los datos guardados
+    return {"mensaje": "Cuenta creada", "cuenta_id": cuenta_id, "codigo": codigo_invitacion, "nombre": req.nombre}
 
-# 4. Unirse a una cuenta compartida
+# 4. Unirse a una cuenta compartida (CORREGIDO)
 @app.post("/api/unirse")
 def unirse_cuenta(req: UnirseReq, current_user: Usuario = Depends(get_current_user)):
     db = SessionLocal()
@@ -305,13 +311,16 @@ def unirse_cuenta(req: UnirseReq, current_user: Usuario = Depends(get_current_us
         db.close()
         raise HTTPException(status_code=404, detail="Código inválido")
     
-    ya_es_miembro = db.query(Miembro).filter(Miembro.usuario_id == current_user.id, Miembro.cuenta_id == cuenta.id).first()
+    cuenta_id = cuenta.id
+    nombre = cuenta.nombre
+    
+    ya_es_miembro = db.query(Miembro).filter(Miembro.usuario_id == current_user.id, Miembro.cuenta_id == cuenta_id).first()
     if not ya_es_miembro:
-        nuevo_miembro = Miembro(usuario_id=current_user.id, cuenta_id=cuenta.id)
+        nuevo_miembro = Miembro(usuario_id=current_user.id, cuenta_id=cuenta_id)
         db.add(nuevo_miembro)
         db.commit()
     db.close()
-    return {"mensaje": "Te has unido a la cuenta", "cuenta_id": cuenta.id, "nombre": cuenta.nombre}
+    return {"mensaje": "Te has unido a la cuenta", "cuenta_id": cuenta_id, "nombre": nombre}
 
 # 5. Obtener Saldo de una cuenta
 @app.get("/api/saldo/{cuenta_id}")
