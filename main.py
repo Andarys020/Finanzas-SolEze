@@ -245,18 +245,21 @@ async def admin_eliminar_usuario(user_id: int, request: Request):
 
 # --- API ENDPOINTS (Android) ---
 
-# 1. Login
+# 1. Login (CORREGIDO)
 @app.post("/api/login")
 def login(user: UserAuth):
     db = SessionLocal()
     db_user = db.query(Usuario).filter(Usuario.username == user.username, Usuario.password == user.password).first()
+    
     if db_user:
         db_user.ultima_conexion = datetime.datetime.utcnow()
         db.commit()
+        user_id = db_user.id  # <--- GUARDAMOS EL ID ANTES DE CERRAR
+        db.close()
+        return {"user_id": user_id}
+    
     db.close()
-    if not db_user:
-        raise HTTPException(status_code=401, detail="Credenciales incorrectas")
-    return {"user_id": db_user.id}
+    raise HTTPException(status_code=401, detail="Credenciales incorrectas")
 
 # 2. Obtener mis cuentas (CON PROTECCIÓN PARA USUARIOS NUEVOS)
 @app.get("/api/mis_cuentas")
@@ -266,7 +269,6 @@ def mis_cuentas(current_user: Usuario = Depends(get_current_user)):
         miembros = db.query(Miembro).filter(Miembro.usuario_id == current_user.id).all()
         cuentas_ids = [m.cuenta_id for m in miembros]
         
-        # Si no tiene cuentas, devolvemos una lista vacía sin romper nada
         if not cuentas_ids:
             return {"cuentas": []}
             
