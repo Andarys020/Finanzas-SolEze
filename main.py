@@ -203,7 +203,6 @@ async def admin_login(username: str = Form(...), password: str = Form(...)):
     
     if user:
         response = RedirectResponse(url="/admin", status_code=303)
-        # Cookie de sesión pura (se borra al cerrar la pestaña)
         response.set_cookie(key="admin_session", value="true", httponly=True)
         return response
     else:
@@ -246,6 +245,7 @@ async def admin_eliminar_usuario(user_id: int, request: Request):
 
 # --- API ENDPOINTS (Android) ---
 
+# 1. Login
 @app.post("/api/login")
 def login(user: UserAuth):
     db = SessionLocal()
@@ -258,15 +258,27 @@ def login(user: UserAuth):
         raise HTTPException(status_code=401, detail="Credenciales incorrectas")
     return {"user_id": db_user.id}
 
+# 2. Obtener mis cuentas (CON PROTECCIÓN PARA USUARIOS NUEVOS)
 @app.get("/api/mis_cuentas")
 def mis_cuentas(current_user: Usuario = Depends(get_current_user)):
     db = SessionLocal()
-    miembros = db.query(Miembro).filter(Miembro.usuario_id == current_user.id).all()
-    cuentas_ids = [m.cuenta_id for m in miembros]
-    cuentas = db.query(Cuenta).filter(Cuenta.id.in_(cuentas_ids)).all()
-    db.close()
-    return {"cuentas": [{"id": c.id, "nombre": c.nombre, "codigo": c.codigo_invitacion} for c in cuentas]}
+    try:
+        miembros = db.query(Miembro).filter(Miembro.usuario_id == current_user.id).all()
+        cuentas_ids = [m.cuenta_id for m in miembros]
+        
+        # Si no tiene cuentas, devolvemos una lista vacía sin romper nada
+        if not cuentas_ids:
+            return {"cuentas": []}
+            
+        cuentas = db.query(Cuenta).filter(Cuenta.id.in_(cuentas_ids)).all()
+        return {"cuentas": [{"id": c.id, "nombre": c.nombre, "codigo": c.codigo_invitacion} for c in cuentas]}
+    except Exception as e:
+        print(f"Error en mis_cuentas: {e}")
+        return {"cuentas": []}
+    finally:
+        db.close()
 
+# 3. Crear una nueva cuenta
 @app.post("/api/crear_cuenta")
 def crear_cuenta(req: NuevaCuentaReq, current_user: Usuario = Depends(get_current_user)):
     db = SessionLocal()
@@ -282,6 +294,7 @@ def crear_cuenta(req: NuevaCuentaReq, current_user: Usuario = Depends(get_curren
     db.close()
     return {"mensaje": "Cuenta creada", "cuenta_id": nueva_cuenta.id, "codigo": codigo, "nombre": req.nombre}
 
+# 4. Unirse a una cuenta compartida
 @app.post("/api/unirse")
 def unirse_cuenta(req: UnirseReq, current_user: Usuario = Depends(get_current_user)):
     db = SessionLocal()
@@ -298,6 +311,7 @@ def unirse_cuenta(req: UnirseReq, current_user: Usuario = Depends(get_current_us
     db.close()
     return {"mensaje": "Te has unido a la cuenta", "cuenta_id": cuenta.id, "nombre": cuenta.nombre}
 
+# 5. Obtener Saldo de una cuenta
 @app.get("/api/saldo/{cuenta_id}")
 def obtener_saldo(cuenta_id: int, current_user: Usuario = Depends(get_current_user)):
     db = SessionLocal()
@@ -311,6 +325,7 @@ def obtener_saldo(cuenta_id: int, current_user: Usuario = Depends(get_current_us
     db.close()
     return {"saldo": saldo}
 
+# 6. Registrar Movimiento en una cuenta
 @app.post("/api/movimiento")
 def realizar_movimiento(req: MovimientoReq, tipo: str, current_user: Usuario = Depends(get_current_user)):
     db = SessionLocal()
@@ -328,6 +343,7 @@ def realizar_movimiento(req: MovimientoReq, tipo: str, current_user: Usuario = D
     db.close()
     return {"mensaje": f"{tipo.capitalize()} registrado", "nuevo_saldo": saldo}
 
+# 7. Historial de una cuenta
 @app.get("/api/historial/{cuenta_id}")
 def obtener_historial(cuenta_id: int, current_user: Usuario = Depends(get_current_user)):
     db = SessionLocal()
