@@ -87,18 +87,6 @@ class MovimientoReq(BaseModel):
     cuenta_id: int
     monto: float
 
-# --- AUTENTICACIÓN ---
-def get_current_user(x_user_id: int = Header(None)):
-    if x_user_id is None: raise HTTPException(status_code=401, detail="Falta Header x-user-id")
-    db = SessionLocal()
-    user = db.query(Usuario).filter(Usuario.id == x_user_id).first()
-    if user:
-        user.ultima_conexion = datetime.datetime.utcnow()
-        db.commit()
-    db.close()
-    if not user: raise HTTPException(status_code=401, detail="Usuario no existe")
-    return user
-
 # --- PÁGINA WEB (Redirige al Login del Admin) ---
 @app.get("/")
 def home():
@@ -401,5 +389,32 @@ def obtener_historial(cuenta_id: int, x_user_id: int = Header(...)):
     except Exception as e:
         print(f"Error obteniendo historial: {e}")
         raise HTTPException(status_code=500, detail="Error interno")
+    finally:
+        db.close()
+
+# 8. Eliminar una cuenta (pestaña)
+@app.delete("/api/eliminar_cuenta/{cuenta_id}")
+def eliminar_cuenta(cuenta_id: int, x_user_id: int = Header(...)):
+    db = SessionLocal()
+    try:
+        es_miembro = db.query(Miembro).filter(Miembro.usuario_id == x_user_id, Miembro.cuenta_id == cuenta_id).first()
+        if not es_miembro:
+            raise HTTPException(status_code=403, detail="No tienes acceso a esta cuenta")
+
+        # Borramos todos los movimientos de esa cuenta
+        db.query(Movimiento).filter(Movimiento.cuenta_id == cuenta_id).delete()
+        # Borramos la relación de miembros
+        db.query(Miembro).filter(Miembro.cuenta_id == cuenta_id).delete()
+        # Borramos la cuenta
+        cuenta = db.query(Cuenta).filter(Cuenta.id == cuenta_id).first()
+        if cuenta:
+            db.delete(cuenta)
+        
+        db.commit()
+        return {"mensaje": "Cuenta eliminada correctamente"}
+    except Exception as e:
+        print(f"Error eliminando cuenta: {e}")
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Error interno al eliminar la cuenta")
     finally:
         db.close()
