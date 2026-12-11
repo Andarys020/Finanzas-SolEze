@@ -34,6 +34,7 @@ class Cuenta(Base):
     id = Column(Integer, primary_key=True, index=True)
     nombre = Column(String) 
     codigo_invitacion = Column(String, unique=True, index=True)
+    creador_id = Column(Integer) # <-- NUEVA COLUMNA
 
 class Miembro(Base):
     __tablename__ = "miembros"
@@ -50,7 +51,7 @@ class Movimiento(Base):
     tipo = Column(String) 
     fecha = Column(DateTime, default=datetime.datetime.utcnow)
 
-# --- BORRAR TABLAS VIEJAS Y CREAR NUEVAS (SOLO PARA PRUEBAS) ---
+# --- BORRAR TABLAS VIEJAS Y CREAR NUEVAS (SOLO PARA ESTA ACTUALIZACIÓN) ---
 Base.metadata.drop_all(bind=engine)
 Base.metadata.create_all(bind=engine)
 
@@ -279,7 +280,8 @@ def crear_cuenta(req: NuevaCuentaReq, x_user_id: int = Header(...)):
             raise HTTPException(status_code=401, detail="Usuario no válido")
 
         codigo = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
-        nueva_cuenta = Cuenta(nombre=req.nombre, codigo_invitacion=codigo)
+        # GUARDAMOS AL CREADOR
+        nueva_cuenta = Cuenta(nombre=req.nombre, codigo_invitacion=codigo, creador_id=x_user_id)
         db.add(nueva_cuenta)
         db.commit()
         db.refresh(nueva_cuenta)
@@ -416,5 +418,17 @@ def eliminar_cuenta(cuenta_id: int, x_user_id: int = Header(...)):
         print(f"Error eliminando cuenta: {e}")
         db.rollback()
         raise HTTPException(status_code=500, detail="Error interno al eliminar la cuenta")
+    finally:
+        db.close()
+
+# 9. Obtener el creador de una cuenta (NUEVA RUTA)
+@app.get("/api/cuenta/{cuenta_id}/creador")
+def obtener_creador(cuenta_id: int, x_user_id: int = Header(...)):
+    db = SessionLocal()
+    try:
+        cuenta = db.query(Cuenta).filter(Cuenta.id == cuenta_id).first()
+        if not cuenta:
+            raise HTTPException(status_code=404, detail="Cuenta no encontrada")
+        return {"creador_id": cuenta.creador_id}
     finally:
         db.close()
