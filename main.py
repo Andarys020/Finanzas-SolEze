@@ -52,7 +52,6 @@ class Movimiento(Base):
     fecha = Column(DateTime, default=datetime.datetime.utcnow)
 
 # --- BORRAR TABLAS VIEJAS Y CREAR NUEVAS (SOLO PARA ESTA ACTUALIZACIÓN) ---
-Base.metadata.drop_all(bind=engine)
 Base.metadata.create_all(bind=engine)
 
 # --- CREAR O ACTUALIZAR ADMINISTRADOR ---
