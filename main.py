@@ -102,7 +102,7 @@ class MovimientoReq(BaseModel):
 def home():
     return RedirectResponse(url="/admin", status_code=303)
 
-# --- PANEL DE ADMINISTRACIÓN ---
+# --- PANEL DE ADMINISTRACIÓN (AMPLIADO) ---
 @app.get("/admin", response_class=HTMLResponse)
 def admin_panel(request: Request):
     is_admin = request.cookies.get("admin_session") == "true"
@@ -126,6 +126,29 @@ def admin_panel(request: Request):
     
     db = SessionLocal()
     usuarios = db.query(Usuario).all()
+    
+    # Obtener todos los movimientos recientes
+    todos_movimientos = db.query(Movimiento).order_by(Movimiento.fecha.desc()).limit(100).all()
+    
+    movimientos_html = ""
+    for m in todos_movimientos:
+        u = db.query(Usuario).filter(Usuario.id == m.usuario_id).first()
+        c = db.query(Cuenta).filter(Cuenta.id == m.cuenta_id).first()
+        nombre_usuario = u.username if u else "Usuario eliminado"
+        nombre_cuenta = c.nombre if c else "Cuenta eliminada"
+        signo = "+" if m.tipo == "ingreso" else "-"
+        color = "#4CAF50" if m.tipo == "ingreso" else "#F44336"
+        observacion = f"📝 {m.observacion}" if m.observacion else ""
+        movimientos_html += f"""
+        <tr>
+            <td>{m.fecha.strftime("%d/%m/%Y %H:%M")}</td>
+            <td>{nombre_usuario}</td>
+            <td>{nombre_cuenta}</td>
+            <td style="color: {color}; font-weight: bold;">{signo}${m.monto}</td>
+            <td>{observacion}</td>
+        </tr>
+        """
+    
     db.close()
     
     filas = ""
@@ -136,15 +159,17 @@ def admin_panel(request: Request):
             estado = "🟢 En línea"
             
         boton_borrar = ""
+        boton_password = ""
         if not u.es_admin:
             boton_borrar = f'<a href="/admin/eliminar/{u.id}" style="color: red; font-weight: bold; text-decoration: none;">Eliminar</a>'
+            boton_password = f'<a href="/admin/cambiar_password/{u.id}" style="color: blue; font-weight: bold; text-decoration: none; margin-right: 10px;">Cambiar contraseña</a>'
 
         filas += f"""
         <tr>
             <td>{u.id}</td>
             <td>{u.username}</td>
             <td>{estado}</td>
-            <td>{boton_borrar}</td>
+            <td>{boton_password}{boton_borrar}</td>
         </tr>
         """
 
@@ -154,7 +179,7 @@ def admin_panel(request: Request):
         <title>Panel de Admin</title>
         <style>
             body {{ font-family: Arial; background: #f4f4f9; padding: 20px; }}
-            table {{ width: 100%; border-collapse: collapse; background: white; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }}
+            table {{ width: 100%; border-collapse: collapse; background: white; box-shadow: 0 2px 5px rgba(0,0,0,0.1); margin-bottom: 30px; }}
             th, td {{ padding: 12px; text-align: left; border-bottom: 1px solid #ddd; }}
             th {{ background: #333; color: white; }}
             .form-crear {{ background: white; padding: 20px; margin-bottom: 20px; border-radius: 5px; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }}
@@ -162,6 +187,7 @@ def admin_panel(request: Request):
             .header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }}
             .btn-salir {{ background-color: #f44336; color: white; padding: 10px 15px; text-decoration: none; border-radius: 5px; font-weight: bold; }}
             .btn-salir:hover {{ background-color: #d32f2f; }}
+            h2 {{ margin-top: 30px; }}
         </style>
     </head>
     <body>
@@ -188,6 +214,18 @@ def admin_panel(request: Request):
                 <th>Acciones</th>
             </tr>
             {filas}
+        </table>
+
+        <h2>Movimientos Recientes</h2>
+        <table>
+            <tr>
+                <th>Fecha</th>
+                <th>Usuario</th>
+                <th>Cuenta</th>
+                <th>Monto</th>
+                <th>Observación</th>
+            </tr>
+            {movimientos_html if movimientos_html else '<tr><td colspan="5">No hay movimientos</td></tr>'}
         </table>
     </body>
     </html>
@@ -226,20 +264,72 @@ async def admin_crear_usuario(username: str = Form(...), password: str = Form(..
     db.close()
     return RedirectResponse(url="/admin", status_code=303)
 
+# --- ELIMINAR USUARIO SIN BORRAR MOVIMIENTOS ---
 @app.get("/admin/eliminar/{user_id}")
 async def admin_eliminar_usuario(user_id: int, request: Request):
     if request.cookies.get("admin_session") != "true":
         return HTMLResponse(content="<h1>Acceso denegado</h1><a href='/admin'>Volver</a>", status_code=401)
 
     db = SessionLocal()
-    db.query(Movimiento).filter(Movimiento.usuario_id == user_id).delete()
-    db.query(Miembro).filter(Miembro.usuario_id == user_id).delete()
-    user = db.query(Usuario).filter(Usuario.id == user_id, Usuario.es_admin == False).first()
-    if user:
+    try:
+        user = db.query(Usuario).filter(Usuario.id == user_id, Usuario.es_admin == False).first()
+        if not user:
+            db.close()
+            return HTMLResponse(content="<h1>Usuario no encontrado</h1><a href='/admin'>Volver</a>", status_code=404)
+
+        # Borramos SOLO las relaciones de miembro, NO los movimientos
+        db.query(Miembro).filter(Miembro.usuario_id == user_id).delete()
         db.delete(user)
         db.commit()
+    except Exception as e:
+        print(f"Error eliminando usuario: {e}")
+        db.rollback()
+    finally:
+        db.close()
+
+    return RedirectResponse(url="/admin", status_code=303)
+
+# --- CAMBIAR CONTRASEÑA DE USUARIO ---
+@app.get("/admin/cambiar_password/{user_id}", response_class=HTMLResponse)
+def admin_cambiar_password_form(user_id: int, request: Request):
+    if request.cookies.get("admin_session") != "true":
+        return HTMLResponse(content="<h1>Acceso denegado</h1><a href='/admin'>Volver</a>", status_code=401)
+
+    db = SessionLocal()
+    user = db.query(Usuario).filter(Usuario.id == user_id, Usuario.es_admin == False).first()
     db.close()
-    
+
+    if not user:
+        return HTMLResponse(content="<h1>Usuario no encontrado</h1><a href='/admin'>Volver</a>", status_code=404)
+
+    return f"""
+    <html>
+    <head><title>Cambiar Contraseña</title></head>
+    <body style="font-family: Arial; padding: 40px; background: #f4f4f9;">
+        <h2>Cambiar contraseña de: {user.username}</h2>
+        <form action="/admin/cambiar_password/{user_id}" method="post">
+            <input type="password" name="new_password" placeholder="Nueva contraseña" required style="padding: 10px; margin: 5px; width: 300px;"><br>
+            <button type="submit" style="padding: 10px 20px; margin-top: 10px; cursor: pointer;">Guardar</button>
+        </form>
+        <br>
+        <a href="/admin">Volver al panel</a>
+    </body>
+    </html>
+    """
+
+@app.post("/admin/cambiar_password/{user_id}")
+async def admin_cambiar_password(user_id: int, new_password: str = Form(...)):
+    db = SessionLocal()
+    try:
+        user = db.query(Usuario).filter(Usuario.id == user_id, Usuario.es_admin == False).first()
+        if user:
+            user.password = new_password
+            db.commit()
+    except Exception as e:
+        print(f"Error cambiando contraseña: {e}")
+        db.rollback()
+    finally:
+        db.close()
     return RedirectResponse(url="/admin", status_code=303)
 
 # --- API ENDPOINTS (Android) ---
@@ -390,7 +480,7 @@ def obtener_historial(cuenta_id: int, x_user_id: int = Header(...)):
             u = db.query(Usuario).filter(Usuario.id == m.usuario_id).first()
             resultado.append({
                 "fecha": m.fecha.strftime("%d/%m/%Y %H:%M"),
-                "usuario": u.username if u else "Desconocido",
+                "usuario": u.username if u else "Usuario eliminado",
                 "monto": m.monto,
                 "tipo": m.tipo,
                 "observacion": m.observacion if m.observacion else ""
