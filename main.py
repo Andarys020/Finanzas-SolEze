@@ -3,7 +3,7 @@ from fastapi import FastAPI, Depends, HTTPException, Header, Request, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
-from sqlalchemy import create_engine, Column, Float, Integer, String, DateTime, Boolean
+from sqlalchemy import create_engine, Column, Float, Integer, String, DateTime, Boolean, text
 from sqlalchemy.orm import declarative_base, sessionmaker
 import datetime
 import random
@@ -34,7 +34,7 @@ class Cuenta(Base):
     id = Column(Integer, primary_key=True, index=True)
     nombre = Column(String) 
     codigo_invitacion = Column(String, unique=True, index=True)
-    creador_id = Column(Integer) # <-- NUEVA COLUMNA
+    creador_id = Column(Integer)
 
 class Miembro(Base):
     __tablename__ = "miembros"
@@ -50,9 +50,18 @@ class Movimiento(Base):
     monto = Column(Float)
     tipo = Column(String) 
     fecha = Column(DateTime, default=datetime.datetime.utcnow)
+    observacion = Column(String, nullable=True)
 
-# --- BORRAR TABLAS VIEJAS Y CREAR NUEVAS (SOLO PARA ESTA ACTUALIZACIÓN) ---
+# --- CREAR TABLAS SI NO EXISTEN (NO BORRA DATOS) ---
 Base.metadata.create_all(bind=engine)
+
+# --- AÑADIR COLUMNA OBSERVACION SI NO EXISTE (SIN BORRAR DATOS) ---
+try:
+    with engine.connect() as conn:
+        conn.execute(text("ALTER TABLE movimientos ADD COLUMN IF NOT EXISTS observacion VARCHAR;"))
+        conn.commit()
+except Exception as e:
+    print(f"Aviso al actualizar columnas: {e}")
 
 # --- CREAR O ACTUALIZAR ADMINISTRADOR ---
 db = SessionLocal()
@@ -86,6 +95,7 @@ class UnirseReq(BaseModel):
 class MovimientoReq(BaseModel):
     cuenta_id: int
     monto: float
+    observacion: str = ""
 
 # --- PÁGINA WEB (Redirige al Login del Admin) ---
 @app.get("/")
@@ -234,7 +244,6 @@ async def admin_eliminar_usuario(user_id: int, request: Request):
 
 # --- API ENDPOINTS (Android) ---
 
-# 1. Login
 @app.post("/api/login")
 def login(user: UserAuth):
     db = SessionLocal()
@@ -250,7 +259,6 @@ def login(user: UserAuth):
     db.close()
     raise HTTPException(status_code=401, detail="Credenciales incorrectas")
 
-# 2. Obtener mis cuentas
 @app.get("/api/mis_cuentas")
 def mis_cuentas(x_user_id: int = Header(...)):
     db = SessionLocal()
@@ -269,7 +277,6 @@ def mis_cuentas(x_user_id: int = Header(...)):
     finally:
         db.close()
 
-# 3. Crear una nueva cuenta
 @app.post("/api/crear_cuenta")
 def crear_cuenta(req: NuevaCuentaReq, x_user_id: int = Header(...)):
     db = SessionLocal()
@@ -279,7 +286,6 @@ def crear_cuenta(req: NuevaCuentaReq, x_user_id: int = Header(...)):
             raise HTTPException(status_code=401, detail="Usuario no válido")
 
         codigo = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
-        # GUARDAMOS AL CREADOR
         nueva_cuenta = Cuenta(nombre=req.nombre, codigo_invitacion=codigo, creador_id=x_user_id)
         db.add(nueva_cuenta)
         db.commit()
@@ -300,7 +306,6 @@ def crear_cuenta(req: NuevaCuentaReq, x_user_id: int = Header(...)):
     finally:
         db.close()
 
-# 4. Unirse a una cuenta compartida
 @app.post("/api/unirse")
 def unirse_cuenta(req: UnirseReq, x_user_id: int = Header(...)):
     db = SessionLocal()
@@ -326,7 +331,6 @@ def unirse_cuenta(req: UnirseReq, x_user_id: int = Header(...)):
     finally:
         db.close()
 
-# 5. Obtener Saldo de una cuenta
 @app.get("/api/saldo/{cuenta_id}")
 def obtener_saldo(cuenta_id: int, x_user_id: int = Header(...)):
     db = SessionLocal()
@@ -344,7 +348,6 @@ def obtener_saldo(cuenta_id: int, x_user_id: int = Header(...)):
     finally:
         db.close()
 
-# 6. Registrar Movimiento en una cuenta
 @app.post("/api/movimiento")
 def realizar_movimiento(req: MovimientoReq, tipo: str, x_user_id: int = Header(...)):
     db = SessionLocal()
@@ -353,7 +356,13 @@ def realizar_movimiento(req: MovimientoReq, tipo: str, x_user_id: int = Header(.
         if not es_miembro:
             raise HTTPException(status_code=403, detail="No tienes acceso")
         
-        nuevo_mov = Movimiento(cuenta_id=req.cuenta_id, usuario_id=x_user_id, monto=req.monto, tipo=tipo)
+        nuevo_mov = Movimiento(
+            cuenta_id=req.cuenta_id, 
+            usuario_id=x_user_id, 
+            monto=req.monto, 
+            tipo=tipo,
+            observacion=req.observacion
+        )
         db.add(nuevo_mov)
         db.commit()
         
@@ -367,7 +376,6 @@ def realizar_movimiento(req: MovimientoReq, tipo: str, x_user_id: int = Header(.
     finally:
         db.close()
 
-# 7. Historial de una cuenta
 @app.get("/api/historial/{cuenta_id}")
 def obtener_historial(cuenta_id: int, x_user_id: int = Header(...)):
     db = SessionLocal()
@@ -384,7 +392,8 @@ def obtener_historial(cuenta_id: int, x_user_id: int = Header(...)):
                 "fecha": m.fecha.strftime("%d/%m/%Y %H:%M"),
                 "usuario": u.username if u else "Desconocido",
                 "monto": m.monto,
-                "tipo": m.tipo
+                "tipo": m.tipo,
+                "observacion": m.observacion if m.observacion else ""
             })
         return {"historial": resultado}
     except Exception as e:
@@ -393,7 +402,6 @@ def obtener_historial(cuenta_id: int, x_user_id: int = Header(...)):
     finally:
         db.close()
 
-# 8. Eliminar una cuenta (pestaña)
 @app.delete("/api/eliminar_cuenta/{cuenta_id}")
 def eliminar_cuenta(cuenta_id: int, x_user_id: int = Header(...)):
     db = SessionLocal()
@@ -402,11 +410,8 @@ def eliminar_cuenta(cuenta_id: int, x_user_id: int = Header(...)):
         if not es_miembro:
             raise HTTPException(status_code=403, detail="No tienes acceso a esta cuenta")
 
-        # Borramos todos los movimientos de esa cuenta
         db.query(Movimiento).filter(Movimiento.cuenta_id == cuenta_id).delete()
-        # Borramos la relación de miembros
         db.query(Miembro).filter(Miembro.cuenta_id == cuenta_id).delete()
-        # Borramos la cuenta
         cuenta = db.query(Cuenta).filter(Cuenta.id == cuenta_id).first()
         if cuenta:
             db.delete(cuenta)
@@ -420,7 +425,6 @@ def eliminar_cuenta(cuenta_id: int, x_user_id: int = Header(...)):
     finally:
         db.close()
 
-# 9. Obtener el creador de una cuenta (NUEVA RUTA)
 @app.get("/api/cuenta/{cuenta_id}/creador")
 def obtener_creador(cuenta_id: int, x_user_id: int = Header(...)):
     db = SessionLocal()
